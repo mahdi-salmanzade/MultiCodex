@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Update compatibility with Codex 26.1209.41427 (macOS build 40556). Optional conversation sharing now syncs attachment records under both the current and legacy table names. If a conversation file is missing, sync defers its attachments and tools and continues importing other chats. Read receipts stay local.
+- Distinguish the Codex desktop app from ChatGPT Classic by bundle identifier. Check both `ChatGPT.app` and `Codex.app`, protect unrelated apps during installation, and show the selected path and build in `doctor`. Classic can stay open during sidebar sync.
+- Refresh official-runtime launchers when the source app moves, even if the build number stays the same. Existing official-runtime profiles need one `sync` to record their source path.
+- Follow symlinks to the source app when cloning so profile branding never changes the original bundle through a copied link.
+- Pass shared and remote chat links to Codex without suggesting a local session sync.
+
 - Let chats in a profile read, list, and message other chats again (#1). The app serves those tools only to processes signed by OpenAI, so a re-signed profile's own tools turned it away and requests like `Read codex://threads/<id>` failed. `create --runtime official` and `sync --runtime official [name]` run a profile on the untouched official app with the profile's own account and data; it then shows the official name and icon in the Dock while running. The default is unchanged. Diagnosis and approach from @mdibaiee in #2.
 - Add `open <name|default> <codex://link>` to open a chat link in one chosen profile. macOS gives `codex:` to a single application and the app ignores every other scheme, so a copied link could not select a profile. `open` also says which profile a chat belongs to when the target does not have it.
 - Fix sidebar sync treating a profile as closed when its app had been started with a link.

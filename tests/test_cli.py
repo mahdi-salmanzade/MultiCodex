@@ -42,14 +42,28 @@ class CLIBehavior(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="multicodex-test-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        (self.root / "source.app").mkdir()
+        self.make_app(self.root / "source.app")
         self.env = dict(os.environ)
         self.env.update(
+            HOME=str(self.root),
             TEST_CLI=str(CLI),
             TEST_DIR=str(self.root),
             MULTICODEX_ROOT=str(self.root / "profiles"),
             MULTICODEX_APP=str(self.root / "source.app"),
         )
+
+    def make_app(self, path, identifier="com.openai.codex"):
+        contents = path / "Contents"
+        (contents / "MacOS").mkdir(parents=True)
+        executable = contents / "MacOS/ChatGPT"
+        executable.write_text("#!/bin/sh\nexit 0\n")
+        executable.chmod(0o755)
+        (contents / "Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleIdentifier": identifier,
+            "CFBundleExecutable": "ChatGPT",
+            "CFBundleShortVersionString": "26.1209.41427",
+            "CFBundleVersion": "40556",
+        }))
 
     def run_shell(self, script, *, input=None, success=True, harness=HARNESS):
         result = subprocess.run(
@@ -74,6 +88,46 @@ class CLIBehavior(unittest.TestCase):
         self.assertIn("multicodex sync", result.stdout)
         result = subprocess.run([str(CLI), "--version"], capture_output=True, text=True)
         self.assertEqual(result.stdout.strip(), "multicodex 1.0.1")
+
+    def test_default_app_identifies_codex_by_bundle_id(self):
+        def selected():
+            result = self.run_shell('default_app "$TEST_DIR"')
+            return Path(result.stdout.strip())
+
+        current, legacy = self.root / "ChatGPT.app", self.root / "Codex.app"
+        self.assertEqual(selected(), current)
+        self.make_app(current, "com.openai.chat")
+        self.assertEqual(selected(), legacy)
+        self.make_app(legacy)
+        self.assertEqual(selected(), legacy)
+        shutil.rmtree(current)
+        self.assertEqual(selected(), legacy)
+        self.make_app(current)
+        self.assertEqual(selected(), current)
+        self.assertEqual(self.run_shell('echo "$APP"').stdout.strip(), self.env["MULTICODEX_APP"])
+
+    def test_classic_is_never_cloned_replaced_or_reported_as_codex(self):
+        classic = self.root / "ChatGPT.app"
+        self.make_app(classic, "com.openai.chat")
+        self.env["MULTICODEX_APP"] = str(classic)
+        for command in ("main create work", "main sync", "main open default codex://settings",
+                        "main install"):
+            with self.subTest(command=command):
+                result = self.run_shell('curl() { exit 99; }; ' + command, input="y\n", success=False)
+                self.assertIn("com.openai.codex", result.stderr)
+        self.assertIn("com.openai.codex", self.run_shell("main doctor").stderr)
+        self.assertIn("missing or invalid", self.run_shell("main list").stdout)
+        self.assertTrue((classic / "Contents/MacOS/ChatGPT").exists())
+        self.assertFalse((self.root / "profiles").exists())
+        self.assertFalse((self.root / "launch-args").exists())
+
+    def test_missing_source_executable_stops_sync_before_replacing_a_profile(self):
+        self.create()
+        (self.root / "source.app/Contents/MacOS/ChatGPT").unlink()
+        result = self.run_shell("main sync --force work", success=False)
+        self.assertIn("invalid Codex executable", result.stderr)
+        self.assertIn("stale", self.run_shell("main list").stdout)
+        self.assertEqual((self.root / "builds").read_text().splitlines(), ["work"])
 
     def test_create_metadata_and_private_directories(self):
         result = self.create()
@@ -156,6 +210,21 @@ class CLIBehavior(unittest.TestCase):
         self.run_shell("main open default codex://settings")
         self.assertEqual((self.root / "launch-args").read_text().splitlines(),
                          ["-a", str(self.root / "source.app"), "codex://settings"])
+
+    def test_open_shared_and_hosted_threads_preserves_links_without_local_advice(self):
+        self.create()
+        self.index_thread(self.root / "profiles/work", "another")
+        self.index_thread(self.root / ".codex", self.THREAD)
+        for query in ("threadAccess=shared", "view=review&threadAccess=shared&mode=work",
+                      "hostId=ssh%3Aexample", "view=review&hostId=remote"):
+            with self.subTest(query=query):
+                url = f"codex://threads/{self.THREAD}?{query}"
+                result = self.run_shell(f"profile_running() {{ return 0; }}; main open work '{url}'")
+                self.assertEqual(result.stderr, "")
+                self.assertEqual((self.root / "launch-args").read_text().splitlines()[-1], url)
+        for query in ("view=hostId=remote", "view=review&hostId=local&mode=work"):
+            result = self.run_shell(f"main open work 'codex://threads/{self.THREAD}?{query}'")
+            self.assertIn("belongs to 'default'", result.stderr)
 
     def test_open_rejects_anything_but_a_codex_link(self):
         self.create()
@@ -320,6 +389,7 @@ main launch --all
         self.create()
         launcher = self.root / "apps/Codex work.app/Contents/MacOS" / "multicodex-launcher"
         launcher.unlink()
+        self.assertIn("stale", self.run_shell("cmd_list").stdout)
         self.run_shell("cmd_sync work")
         self.assertEqual((self.root / "builds").read_text().splitlines(), ["work", "work"])
         self.assertTrue(launcher.exists())
@@ -353,6 +423,22 @@ main launch --all
             self.run_shell(command, success=False)
         self.assertFalse((self.root / "profiles/other").exists())
 
+    def test_relocated_source_rebuilds_only_official_launchers_at_same_version(self):
+        self.run_shell("cmd_create work --runtime official; cmd_create personal")
+        relocated = self.root / "Moved Codex.app"
+        (self.root / "source.app").rename(relocated)
+        self.env["MULTICODEX_APP"] = str(relocated)
+        self.assertIn("stale", self.run_shell("cmd_list").stdout)
+        self.run_shell("cmd_launch work")
+        self.assertEqual((self.root / "launch-args").read_text().splitlines(), [
+            "-n", "--env", f"CODEX_HOME={self.root}/profiles/work",
+            "--env", f"CODEX_ELECTRON_USER_DATA_PATH={self.root}/data/work",
+            str(relocated), "--args", f"--user-data-dir={self.root}/data/work",
+        ])
+        self.run_shell("cmd_sync; cmd_sync")
+        self.assertEqual((self.root / "builds").read_text().splitlines(), ["work", "personal", "work"])
+        self.assertIn("up to date (official runtime)", self.run_shell("cmd_list").stdout)
+
     def test_open_restarts_the_official_app_on_an_official_runtime_profile(self):
         self.run_shell("cmd_create work --runtime official")
         self.index_thread(self.root / "profiles/work", self.THREAD)
@@ -375,15 +461,24 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 printf '#!/bin/sh\nprintf "%%s\\n" "$0" "$CODEX_HOME" "$@"\n' > "$APP/Contents/MacOS/Chat GPT"
 chmod +x "$APP/Contents/MacOS/Chat GPT"
 /usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string 'Chat GPT'" "$APP/Contents/Info.plist" >/dev/null
+/usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string com.openai.codex" "$APP/Contents/Info.plist"
 build_profile_app own blue own >/dev/null
 build_profile_app tools green official >/dev/null
 HOME="$TEST_DIR/home" "$(profile_app own)/Contents/MacOS/$LAUNCHER_NAME" one
 HOME="$TEST_DIR/home" "$(profile_app tools)/Contents/MacOS/$LAUNCHER_NAME" two
+/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.openai.chat" "$APP/Contents/Info.plist"
+HOME="$TEST_DIR/home" "$(profile_app tools)/Contents/MacOS/$LAUNCHER_NAME" 2>&1 || echo "exit $?"
 rm -rf "$APP"
 HOME="$TEST_DIR/home" "$(profile_app tools)/Contents/MacOS/$LAUNCHER_NAME" 2>&1 || echo "exit $?"
 '''
-        self.env["MULTICODEX_APP"] = str(self.root / "source app.app")
+        source = self.root / "source app.app"
+        original = self.root / "Original.app"
+        original.mkdir()
+        source.symlink_to(original, target_is_directory=True)
+        self.env["MULTICODEX_APP"] = str(source)
         lines = self.run_shell(script, harness='source "$TEST_CLI"').stdout.splitlines()
+        self.assertFalse((self.root / "apps/Codex own.app").is_symlink())
+        self.assertFalse((original / "Contents/MacOS/multicodex-launcher").exists())
         data = f"{self.root}/home/Library/Application Support/MultiCodex"
         self.assertEqual(lines[:8], [
             f"{self.root}/apps/Codex own.app/Contents/MacOS/Chat GPT",
@@ -391,6 +486,8 @@ HOME="$TEST_DIR/home" "$(profile_app tools)/Contents/MacOS/$LAUNCHER_NAME" 2>&1 
             f"{self.root}/source app.app/Contents/MacOS/Chat GPT",
             f"{self.root}/profiles/tools", f"--user-data-dir={data}/tools", "two",
         ])
+        self.assertIn("unexpected app", lines[8])
+        self.assertEqual(lines[10], "exit 1")
         self.assertIn("multicodex sync tools", lines[-2])
         self.assertEqual(lines[-1], "exit 1")
 

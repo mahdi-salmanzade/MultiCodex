@@ -16,7 +16,6 @@
 set -euo pipefail
 
 readonly VERSION="1.0.1"
-readonly APP="${MULTICODEX_APP:-/Applications/ChatGPT.app}"
 readonly DOWNLOAD_URL="https://persistent.oaistatic.com/codex-app-prod/Codex.dmg"
 readonly OPENAI_TEAM_ID="2DC432GLL2"
 readonly OPENAI_BUNDLE_ID="com.openai.codex"
@@ -59,11 +58,30 @@ die()  { printf '\033[31mmulticodex:\033[0m %s\n' "$1" >&2; exit 1; }
 
 # ---------------------------------------------------------------- helpers
 
+# ChatGPT Classic can occupy ChatGPT.app and has the same executable name.
+# Identify the Codex desktop app by its bundle ID, even when renamed.
+is_codex_app() {
+    [ -d "$1" ] && [ "$(plutil -extract CFBundleIdentifier raw -o - "$1/Contents/Info.plist" 2>/dev/null)" = "$OPENAI_BUNDLE_ID" ]
+}
+
+default_app() {
+    local current="$1/ChatGPT.app" legacy="$1/Codex.app"
+    if is_codex_app "$current"; then
+        printf '%s\n' "$current"
+    elif is_codex_app "$legacy" || [ -e "$current" ] || [ -L "$current" ]; then
+        # Also use this destination for a fresh install alongside Classic.
+        printf '%s\n' "$legacy"
+    else
+        printf '%s\n' "$current"
+    fi
+}
+
+APP="${MULTICODEX_APP:-$(default_app /Applications)}"
+readonly APP
+
 valid_name() {
-    case "$1" in
-        ""|*/*|.|..) return 1 ;;
-        *) printf '%s' "$1" | grep -qE '^[A-Za-z0-9._-]+$' ;;
-    esac
+    local LC_ALL=C
+    [[ "$1" != . && "$1" != .. && "$1" =~ ^[A-Za-z0-9._-]+$ ]]
 }
 
 valid_color() {
@@ -116,7 +134,18 @@ profile_runtime() {
 }
 
 write_meta() {
-    printf 'color=%s\nsource_version=%s\nsource_build=%s\nruntime=%s\n' "$2" "$3" "$4" "$5" > "$(meta_file "$1")"
+    {
+        printf 'color=%s\nsource_version=%s\nsource_build=%s\nruntime=%s\n' "$2" "$3" "$4" "$5"
+        if [ "$5" = official ]; then printf 'source_app=%s\n' "$APP"; fi
+    } > "$(meta_file "$1")"
+}
+
+profile_current() {
+    local name="$1" version="$2" build="$3" runtime="$4"
+    [ -n "$version" ] && [ "$(meta_get "$name" source_version)" = "$version" ] \
+        && [ "$(meta_get "$name" source_build)" = "$build" ] \
+        && [ -x "$(profile_app "$name")/Contents/MacOS/$LAUNCHER_NAME" ] \
+        && { [ "$runtime" != official ] || [ "$(meta_get "$name" source_app)" = "$APP" ]; }
 }
 
 app_version() {
@@ -141,7 +170,19 @@ next_color() {
     printf 'blue\n'
 }
 
-require_app() { [ -d "$APP" ] || die "ChatGPT is not installed. Run: multicodex install"; }
+app_executable() {
+    local executable
+    executable="$(plutil -extract CFBundleExecutable raw -o - "$1/Contents/Info.plist" 2>/dev/null)" || return 1
+    case "$executable" in ""|*/*|"$LAUNCHER_NAME") return 1 ;; esac
+    [ -f "$1/Contents/MacOS/$executable" ] && [ -x "$1/Contents/MacOS/$executable" ] || return 1
+    printf '%s\n' "$executable"
+}
+
+require_app() {
+    [ -e "$APP" ] || die "Codex is not installed at $APP. Run: multicodex install"
+    is_codex_app "$APP" || die "expected $OPENAI_BUNDLE_ID at $APP — set MULTICODEX_APP to the Codex desktop app"
+    app_executable "$APP" >/dev/null || die "missing or invalid Codex executable in $APP — reinstall the official app"
+}
 
 # True when a profile's application is running: either its own copy, found by
 # bundle path, or the official app started on the profile's data directory.
@@ -211,8 +252,17 @@ verify_openai_bundle() {
     ok "signature: Developer ID, team $team"
 }
 
+# Never replace an unrelated app just because its name matches. Check again
+# after downloading in case the destination changed while the DMG was in flight.
+check_install_target() {
+    if [ -e "$APP" ] || [ -L "$APP" ]; then
+        is_codex_app "$APP" || die "refusing to replace $APP — expected $OPENAI_BUNDLE_ID. Set MULTICODEX_APP to another path"
+    fi
+}
+
 cmd_install() {
     bold "Installing ChatGPT (Codex) desktop"
+    check_install_target
     if [ -d "$APP" ]; then
         info "already installed: $(app_version "$APP")"
         printf '  Reinstall the latest build? [y/N] '
@@ -237,7 +287,11 @@ cmd_install() {
 
     info "verifying signature before install"
     verify_openai_bundle "$staged"
+    if ! is_codex_app "$staged" || ! app_executable "$staged" >/dev/null; then
+        die "downloaded app does not have a supported Codex bundle layout"
+    fi
 
+    check_install_target
     info "copying to $APP"
     if [ -w "$(dirname "$APP")" ]; then
         rm -rf "$APP"; cp -R "$staged" "$APP"
@@ -245,14 +299,14 @@ cmd_install() {
         warn "administrator password required for $(dirname "$APP")"
         sudo rm -rf "$APP"; sudo cp -R "$staged" "$APP"
     fi
-    ok "installed ChatGPT $(app_version "$APP")"
+    ok "installed Codex $(app_version "$APP") at $APP"
     printf '\n'; info "next: multicodex create work"
 }
 
 # ---------------------------------------------------------------- build
 
 # Every clone inherits CFBundleURLTypes from the official app, so each one
-# claims `codex:` — and `http:`/`https:` with it. LaunchServices binds a single
+# claims `codex:` (and, in older versions, `http:`/`https:`). LaunchServices binds a single
 # handler per scheme, and the app re-claims `codex:` as it starts, so the most
 # recently launched clone silently captures every codex:// link on the system.
 # The OAuth callback that completes an MCP login is such a link, which is how a
@@ -314,14 +368,19 @@ build_profile_app() {
         return 1
     fi
 
-    local identity
+    local identity real
+    [ ! "$APP" -ef "$target" ] || die "source and profile both point to $target — set MULTICODEX_APP to a separate app"
+    real="$(app_executable "$APP")" || die "missing or invalid Codex executable in $APP"
     identity="$(signing_identity)"
     [ "$identity" = "-" ] && warn "no signing certificate found; using an ad-hoc signature (privacy grants may reset on each sync)"
 
     info "cloning $(app_version "$APP") (copy-on-write)"
     mkdir -p "$(dirname -- "$target")"
     rm -rf "$target"
-    cp -Rc "$APP" "$target" 2>/dev/null || cp -R "$APP" "$target"
+    # Follow a symlink to the source bundle, keeping its internal symlinks
+    # intact. Rebranding a copied top-level link would edit the official app.
+    cp -RHc "$APP" "$target" 2>/dev/null || cp -RH "$APP" "$target" \
+        || die "could not copy $APP to $target"
 
     local plist="$target/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Set :CFBundleName Codex $name" "$plist" >/dev/null 2>&1 || true
@@ -353,23 +412,17 @@ build_profile_app() {
     # finds the session another instance already owns, prints "Opening in
     # existing browser session." and exits — so profiles appear not to open at
     # all once any other instance is running.
-    local macos real
+    local macos binary
     macos="$target/Contents/MacOS"
-    real="$(defaults read "$plist" CFBundleExecutable 2>/dev/null || echo ChatGPT)"
-    if [ "$real" != "$LAUNCHER_NAME" ] && [ -x "$macos/$real" ]; then
-        # The app's chat tools (read_thread, list_threads, send_message_to_thread)
-        # are served over a pipe that admits only processes whose ancestry is
-        # signed by OpenAI. A re-signed copy is turned away by its own tools, so
-        # the "official" runtime starts the untouched app on this profile's
-        # directories instead, at the cost of its separate Dock identity.
-        local binary
-        if [ "$runtime" = "official" ]; then
-            printf -v binary '%q' "$APP/Contents/MacOS/$real"
-        else
-            printf -v binary '%q' "$real"
-            binary="\"\$here\"/$binary"
-        fi
-        cat > "$macos/$LAUNCHER_NAME" <<LAUNCHER
+    [ -x "$macos/$real" ] || die "missing Codex executable in $target"
+    # Built-in chat tools require the untouched app's OpenAI signature.
+    if [ "$runtime" = "official" ]; then
+        printf -v binary '%q' "$APP/Contents/MacOS/$real"
+    else
+        printf -v binary '%q' "$real"
+        binary="\"\$here\"/$binary"
+    fi
+    cat > "$macos/$LAUNCHER_NAME" <<LAUNCHER
 #!/bin/bash
 set -eu
 here="\$(cd -- "\$(dirname -- "\$0")" && pwd)"
@@ -386,14 +439,19 @@ if [ ! -x "\$binary" ]; then
     printf 'MultiCodex: nothing to run at %s\\nRun: multicodex sync %s\\n' "\$binary" "\$profile" >&2
     exit 1
 fi
+# Classic also has a ChatGPT executable. Check before handing it profile data.
+if [ "$runtime" = official ] && [ "\$(plutil -extract CFBundleIdentifier raw -o - "\${binary%/*}/../Info.plist" 2>/dev/null)" != "$OPENAI_BUNDLE_ID" ]; then
+    printf 'MultiCodex: unexpected app at %s\\nRun: multicodex sync %s\\n' "\$binary" "\$profile" >&2
+    exit 1
+fi
 export CODEX_HOME="\$home"
 export CODEX_ELECTRON_USER_DATA_PATH="\$data"
 exec "\$binary" --user-data-dir="\$data" "\$@"
 LAUNCHER
-        chmod +x "$macos/$LAUNCHER_NAME"
-        /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable $LAUNCHER_NAME" "$plist" >/dev/null 2>&1 || true
-        ok "self-contained launcher installed ($runtime runtime)"
-    fi
+    chmod +x "$macos/$LAUNCHER_NAME" || die "could not make the profile launcher executable"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable $LAUNCHER_NAME" "$plist" >/dev/null \
+        || die "could not set the profile launcher in $plist"
+    ok "self-contained launcher installed ($runtime runtime)"
 
     info "re-signing as '$identity'"
     codesign --force --deep --sign "$identity" "$target" >/dev/null 2>&1 \
@@ -474,7 +532,7 @@ cmd_sync() {
     local current current_build targets name
     current="$(app_version "$APP")"
     current_build="$(app_build "$APP")"
-    bold "Syncing profiles to ChatGPT $current"
+    bold "Syncing profiles to Codex $current"
 
     if [ $# -ge 1 ]; then targets="$1"; else
         targets=""
@@ -501,10 +559,7 @@ cmd_sync() {
         fi
         if [ "$force" = "false" ] \
             && [ "${want:-$runtime}" = "$runtime" ] \
-            && [ "$was" = "$current" ] \
-            && [ "$(meta_get "$name" source_build)" = "$current_build" ] \
-            && [ -d "$(profile_app "$name")" ] \
-            && [ -x "$(profile_app "$name")/Contents/MacOS/$LAUNCHER_NAME" ]; then
+            && profile_current "$name" "$current" "$current_build" "$runtime"; then
             ok "$name already on $current"
             continue
         fi
@@ -659,13 +714,26 @@ profile_has_thread() {
     return 1
 }
 
+# Shared and remote chats need not appear in a local conversation index.
+# Only return a local UUID that can be looked up in SQLite.
+local_thread_id() {
+    local query host_pattern='(^|&)hostId=([^&]+)'
+    local thread_pattern='^threads/([0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})([/?]|$)'
+    if [[ "$1" == *\?* ]]; then
+        query="${1#*\?}"
+        [[ "&$query&" != *"&threadAccess=shared&"* ]] || return 0
+        if [[ "$query" =~ $host_pattern ]] && [ "${BASH_REMATCH[2]}" != local ]; then return 0; fi
+    fi
+    if [[ "$1" =~ $thread_pattern ]]; then printf '%s\n' "${BASH_REMATCH[1]}"; fi
+}
+
 # Open a Codex link in one chosen profile. macOS gives `codex:` to a single
 # application, so a copied chat link always lands in whichever app holds the
 # scheme; and the app ignores any link that does not start with `codex:`, so a
 # profile's own `codex-<name>:` scheme cannot carry one either. Handing the
 # link to the profile's application directly sidesteps both.
 cmd_open() {
-    local name="${1:-}" url="${2:-}"
+    local name="${1:-}" url="${2:-}" LC_ALL=C
     [ $# -eq 2 ] && [ -n "$name" ] && [ -n "$url" ] \
         || die "usage: multicodex open <name|default> <codex://link>"
     valid_name "$name" || die "invalid name '$name'"
@@ -675,20 +743,15 @@ cmd_open() {
         [Cc][Oo][Dd][Ee][Xx]://*) rest="${url#*://}" ;;
         [Cc][Oo][Dd][Ee][Xx]-*://*)
             # A link written for a profile's private scheme means the same thing.
-            printf '%s' "${url%%://*}" | grep -qE '^[A-Za-z0-9.+-]+$' \
+            [[ "${url%%://*}" =~ ^[A-Za-z0-9.+-]+$ ]] \
                 || die "not a Codex link: $url"
             rest="${url#*://}" ;;
         *) die "not a Codex link: $url (expected codex://…, e.g. from Copy > Copy Deeplink)" ;;
     esac
-    printf '%s' "$rest" | LC_ALL=C grep -q '[[:space:][:cntrl:]#]' \
-        && die "not a Codex link: $url"
-    [ -n "$rest" ] || die "not a Codex link: $url"
+    case "$rest" in
+        ""|*[[:space:][:cntrl:]#]*) die "not a Codex link: $url" ;;
+    esac
     url="codex://$rest"
-
-    # A chat exists only in the homes whose index lists it. Say where it lives
-    # instead of letting the app open on an error.
-    local id owner
-    id="$(printf '%s' "$rest" | sed -nE 's#^threads/([0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})([/?].*)?$#\1#p')"
 
     if [ "$name" = "default" ]; then
         require_app
@@ -701,6 +764,8 @@ cmd_open() {
     profile_home="$(codex_home "$name")"; data="$(data_dir "$name")"; app="$(profile_app "$name")"
     prepare_profile "$name"
 
+    local id owner
+    id="$(local_thread_id "$rest")"
     if [ -n "$id" ] && command -v sqlite3 >/dev/null 2>&1 \
         && ls "$profile_home"/state_*.sqlite >/dev/null 2>&1 \
         && ! profile_has_thread "$name" "$id"; then
@@ -750,6 +815,13 @@ cmd_launch() {
     profile_home="$(codex_home "$name")"; data="$(data_dir "$name")"; app="$(profile_app "$name")"
     prepare_profile "$name"
 
+    # Use the selected source directly, even before sync refreshes a Finder
+    # launcher's old path. That path might now point to ChatGPT Classic.
+    if [ "$(profile_runtime "$name")" = official ]; then
+        require_app
+        app="$APP"
+    fi
+
     # Launch through `open -n` so the app is adopted by launchd rather than
     # parented to this shell. Exec'ing the binary directly works, but ties the
     # app's lifetime to the caller: close the terminal, or background the
@@ -789,22 +861,25 @@ cmd_launch_all() {
 }
 
 cmd_list() {
-    local current="" current_build=""
-    if [ -d "$APP" ]; then current="$(app_version "$APP")"; current_build="$(app_build "$APP")"; fi
+    local current="" current_build="" official="official app missing or invalid"
+    if is_codex_app "$APP" && app_executable "$APP" >/dev/null; then
+        current="$(app_version "$APP")"; current_build="$(app_build "$APP")"; official="official app"
+    fi
     printf '%-14s %-10s %-8s %-14s %s\n' "PROFILE" "COLOUR" "AUTH" "VERSION" "STATUS"
     printf '%-14s %-10s %-8s %-14s %s\n' "default" "-" \
-        "$([ -f "$HOME/.codex/auth.json" ] && echo yes || echo no)" "$current" "official app"
+        "$([ -f "$HOME/.codex/auth.json" ] && echo yes || echo no)" "$current" "$official"
 
     [ -d "$PROFILE_ROOT" ] || return 0
-    local dir name ver status
+    local dir name ver status runtime
     for dir in "$PROFILE_ROOT"/*/; do
         [ -d "$dir" ] || continue
         name="$(basename "$dir")"
         if [ -d "$(profile_app "$name")" ]; then
             ver="$(meta_get "$name" source_version)"
-            if [ "$ver" = "$current" ] && [ "$(meta_get "$name" source_build)" = "$current_build" ]; then
+            runtime="$(profile_runtime "$name")"
+            if profile_current "$name" "$current" "$current_build" "$runtime"; then
                 status="up to date"
-                [ "$(profile_runtime "$name")" = "official" ] && status="up to date (official runtime)"
+                [ "$runtime" = "official" ] && status="up to date (official runtime)"
             else
                 status="stale — run sync"
             fi
@@ -855,8 +930,14 @@ cmd_colors() {
 
 cmd_doctor() {
     bold "multicodex $VERSION"
-    if [ -d "$APP" ]; then
-        ok "ChatGPT $(app_version "$APP")"
+    if [ ! -e "$APP" ]; then
+        warn "Codex not installed at $APP — run: multicodex install"
+    elif ! is_codex_app "$APP"; then
+        warn "expected $OPENAI_BUNDLE_ID at $APP — set MULTICODEX_APP to the Codex desktop app"
+    elif ! app_executable "$APP" >/dev/null; then
+        warn "missing or invalid Codex executable in $APP — reinstall the official app"
+    else
+        ok "Codex $(app_version "$APP") (build $(app_build "$APP")) at $APP"
         local team
         team="$(codesign -dv --verbose=4 "$APP" 2>&1 | sed -n 's/^TeamIdentifier=//p' || true)"
         if [ "$team" = "$OPENAI_TEAM_ID" ]; then
@@ -864,8 +945,6 @@ cmd_doctor() {
         else
             warn "unexpected signing team: $team"
         fi
-    else
-        warn "ChatGPT not installed — run: multicodex install"
     fi
 
     local handler; handler="$(default_url_handler codex)"
@@ -917,14 +996,14 @@ usage() {
     cat <<USAGE
 multicodex $VERSION — several ChatGPT/Codex accounts on one Mac
 
-  multicodex install                    download and install the latest ChatGPT
+  multicodex install                    install the latest Codex desktop app
   multicodex create <name> [--color c] [--runtime own|official]
                                         create a profile with its own app
   multicodex launch <name>              launch a profile
   multicodex launch --all               launch every profile
   multicodex open <name> <codex://link> open a chat link in a profile (or default)
   multicodex list                       list profiles and their state
-  multicodex sync [--force] [name]      rebuild profiles after a ChatGPT update
+  multicodex sync [--force] [name]      rebuild profiles after a Codex update
   multicodex sync --runtime official [name]
                                         run profiles on the untouched official app,
                                         which the built-in chat tools require
@@ -940,7 +1019,7 @@ multicodex $VERSION — several ChatGPT/Codex accounts on one Mac
 Every profile is a copy-on-write clone of the official app with its own name,
 colour, bundle id and signature, so macOS treats it as a separate application
 with its own Dock tile and privacy grants. Accounts are isolated through
-CODEX_HOME. Run 'multicodex sync' after ChatGPT updates.
+CODEX_HOME. Run 'multicodex sync' after Codex updates.
 USAGE
 }
 

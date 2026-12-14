@@ -16,10 +16,12 @@ From the cloned repository, run `./bin/multicodex --help`. Add the repository's 
 
 ## Official app not found
 
-The default source is `/Applications/ChatGPT.app`. Run `multicodex install`, or set `MULTICODEX_APP` to the actual official Codex app path, for example:
+Run `multicodex doctor` to check the selected path, version, and build. MultiCodex checks `/Applications/ChatGPT.app` first, then `/Applications/Codex.app`. Codex uses the bundle ID `com.openai.codex`. ChatGPT Classic uses `com.openai.chat`, even though both executables can be named ChatGPT.
+
+Run `multicodex install` to install the official app, or set `MULTICODEX_APP` to the path of an existing installation elsewhere.
 
 ```sh
-export MULTICODEX_APP="/Applications/Codex.app"
+export MULTICODEX_APP="$HOME/Applications/ChatGPT.app"
 ```
 
 That setting also changes the install destination. Keep it consistent across terminals and commands. If a download fails signature, team, or bundle-identifier verification, do not bypass the check; report the error and use a separately obtained official app.
@@ -34,7 +36,7 @@ Fresh profiles require their own sign-in. MultiCodex does not copy your existing
 
 Quit the profile, confirm `MULTICODEX_APP` points to the updated source, and run `multicodex sync <name>`. Then relaunch with the CLI. Both `CFBundleShortVersionString` and `CFBundleVersion` are tracked. Profiles created before build tracking are rebuilt on their next sync.
 
-Sync skips profiles whose recorded version/build match and whose app exists. To rebuild one anyway, for example after its bundle was damaged, run `multicodex sync --force <name>`. Profile data is not touched.
+Sync also checks for a working launcher file. For profiles on the official runtime, it rebuilds the launcher if the source path changed or the old profile never recorded it. Run `multicodex sync --force <name>` to rebuild a damaged copy even if its version and path still match. Sync preserves profile data.
 
 ## A conversation fails with `failed to resolve rollout path`
 
@@ -89,7 +91,7 @@ Use the same `--with <peer>` argument for `sync`, `enable`, `status`, and `disab
 
 The sync helper requires Python 3 and the repository's `tools/session_sync.py`. Keep the checkout and Python installation in place. If either moves, run `enable` again from the new checkout. If the two apps use different database schemas, sync stops before importing; update both apps to the same version and open a conversation in each (history databases upgrade only then), then rerun it. `doctor` reports a failing sync. The integration uses Codex's local SQLite schema and may need an update after a Codex release.
 
-Conversation files stay in their original profile homes and are referenced by both apps. Keep both homes and any legacy compatibility links available. Disabling sync leaves the imported conversations and these references in place. Backups include the indexes and paginated message history, not all attachments or rollout files; use a full profile backup before moving or removing either home.
+Conversation files stay in their original profile homes and are referenced by both apps. Keep both homes and any legacy compatibility links available. Sync copies attachment records from Codex's current `thread_attachments` table or the older `thread_artifacts` table. If a conversation file is missing, its attachment and tool records wait for the file to return. Disabling sync leaves imported conversations and their references in place. Backups include the indexes and paginated message history. Back up the attached files and conversation files separately before moving or removing either home.
 
 Titles, pins, archive state, project metadata, and section assignments are merged. If both apps edit the same metadata between passes, the newest timestamp wins; ties prefer the home that sorts first by path. Deletions are not propagated: use Archive to hide a conversation in both apps. Avoid running the same conversation simultaneously in both apps, since their task execution and writer locks remain separate. Sharing history does not move running tasks, scheduled jobs, authentication, or account settings between apps.
 

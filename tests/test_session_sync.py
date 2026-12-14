@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import plistlib
 import sqlite3
 import tempfile
 import unittest
@@ -139,11 +140,98 @@ class SessionSync(unittest.TestCase):
         self.assertEqual(self.rows(self.homes[1], "threads"), [])
         self.assertFalse((self.folder / "backup").exists())
 
-    def test_missing_rollout_is_not_imported(self):
+    def add_attachments(self, home, *, legacy=False):
+        with sqlite3.connect(home / "state_5.sqlite") as db:
+            db.executescript('''
+                CREATE TABLE thread_attachments (
+                    id TEXT PRIMARY KEY,
+                    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                    attachment_type TEXT NOT NULL, identity_key TEXT NOT NULL,
+                    payload TEXT NOT NULL, created_at INTEGER NOT NULL,
+                    UNIQUE (thread_id, attachment_type, identity_key));
+                CREATE TABLE thread_read_receipts (thread_id TEXT PRIMARY KEY, revision TEXT);
+                CREATE TABLE thread_dynamic_tools (
+                    thread_id TEXT REFERENCES threads(id) ON DELETE CASCADE,
+                    position INTEGER, name TEXT, PRIMARY KEY (thread_id, position));
+            ''')
+            if legacy:
+                db.execute("ALTER TABLE thread_attachments RENAME COLUMN attachment_type TO artifact_type")
+                db.execute("ALTER TABLE thread_attachments RENAME TO thread_artifacts")
+
+    def test_attachment_records_sync_both_ways_but_read_receipts_stay_local(self):
+        for home in self.homes:
+            self.add_attachments(home)
+            self.seed(home, home.name)
+            with sqlite3.connect(home / "state_5.sqlite") as db:
+                db.execute("INSERT INTO thread_attachments VALUES (?, ?, 'file', 'key', ?, 1)",
+                           (home.name + "-id", home.name, home.name))
+                db.execute("INSERT INTO thread_read_receipts VALUES (?, 'read')", (home.name,))
+        self.run_sync()
+        self.assertEqual(self.rows(self.homes[0], "thread_attachments"),
+                         self.rows(self.homes[1], "thread_attachments"))
+        for home in self.homes:
+            self.assertEqual(len(self.rows(home, "thread_attachments")), 2)
+            self.assertEqual(self.rows(home, "thread_read_receipts"), [(home.name, "read")])
+        self.assertEqual(self.run_sync()["metadata_writes"], 0)
+
+    def test_same_attachment_with_different_local_ids_keeps_each_id_and_syncs_edits(self):
+        self.seed(self.homes[0], "chat")
+        self.run_sync()
+        for home in self.homes:
+            self.add_attachments(home)
+            with sqlite3.connect(home / "state_5.sqlite") as db:
+                db.execute("INSERT INTO thread_attachments VALUES (?, 'chat', 'file', 'key', 'start', 1)",
+                           (home.name + "-id",))
+        self.assertEqual(self.run_sync()["metadata_writes"], 0)
+        for home in reversed(self.homes):
+            with sqlite3.connect(home / "state_5.sqlite") as db:
+                db.execute("UPDATE thread_attachments SET payload = ?", (home.name,))
+            self.assertEqual(self.run_sync()["metadata_writes"], 1)
+            for peer in self.homes:
+                self.assertEqual(self.rows(peer, "thread_attachments"),
+                                 [(peer.name + "-id", "chat", "file", "key", home.name, 1)])
+            result = self.run_sync()
+            self.assertEqual(result["metadata_writes"], 0)
+            self.assertEqual(result["conflicts_resolved"], 0)
+
+    def test_legacy_artifacts_still_sync(self):
+        for home in self.homes:
+            self.add_attachments(home, legacy=True)
+        self.seed(self.homes[0], "chat")
+        with sqlite3.connect(self.homes[0] / "state_5.sqlite") as db:
+            db.execute("INSERT INTO thread_artifacts VALUES ('id', 'chat', 'file', 'key', 'old', 1)")
+        self.run_sync()
+        self.assertEqual(self.rows(self.homes[0], "thread_artifacts"),
+                         self.rows(self.homes[1], "thread_artifacts"))
+
+    def test_attachment_migration_mismatch_stops_before_any_import(self):
+        for home in self.homes:
+            self.add_attachments(home)
+        with sqlite3.connect(self.homes[0] / "state_5.sqlite") as db:
+            db.execute("ALTER TABLE thread_attachments ADD COLUMN new_field TEXT")
+        self.seed(self.homes[0], "chat")
+        with self.assertRaisesRegex(ValueError, "Different thread_attachments schemas"):
+            self.run_sync()
+        self.assertEqual(self.rows(self.homes[1], "thread_items", history=True), [])
+        self.assertFalse((self.folder / "backup").exists())
+
+    def test_missing_rollout_defers_thread_and_its_dependents(self):
+        for home in self.homes:
+            self.add_attachments(home)
         path = self.seed(self.homes[0], "chat")
+        self.seed(self.homes[0], "other")
+        with sqlite3.connect(self.homes[0] / "state_5.sqlite") as db:
+            db.execute("INSERT INTO thread_attachments VALUES ('id', 'chat', 'file', 'key', 'data', 1)")
+            db.execute("INSERT INTO thread_dynamic_tools VALUES ('chat', 1, 'tool')")
         path.unlink()
         self.run_sync()
-        self.assertEqual(self.rows(self.homes[1], "threads"), [])
+        self.assertEqual([r[0] for r in self.rows(self.homes[1], "threads")], ["other"])
+        for table in ("thread_dynamic_tools", "thread_attachments"):
+            self.assertEqual(self.rows(self.homes[1], table), [])
+        path.touch()
+        self.run_sync()
+        for table in ("threads", "thread_dynamic_tools", "thread_attachments"):
+            self.assertEqual(self.rows(self.homes[0], table), self.rows(self.homes[1], table))
 
     def test_compressed_rollout_still_syncs(self):
         path = self.seed(self.homes[0], "chat")
@@ -251,11 +339,12 @@ class SessionSync(unittest.TestCase):
         self.assertNotIn("chatGptBacking", self.read_sidebar(self.homes[1])["local-projects"]["local-a"])
 
     def test_running_apps_are_told_apart_by_their_data_directory(self):
-        official = "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"
+        official = f"{self.root}/ChatGPT.app/Contents/MacOS/ChatGPT"
         data = "/Users/me/Library/Application Support/MultiCodex"
         work, other = Path("/profiles/work"), Path("/profiles/workshop")
         cases = (
             (official, {sync.DEFAULT_HOME}),
+            (f"{self.root}/Codex.app/Contents/MacOS/Codex", {sync.DEFAULT_HOME}),
             (f"{official} --user-data-dir={data}/work", {work}),
             # Started with a link, which follows the directory on the command line.
             (f"{official} --user-data-dir={data}/work codex://threads/abc", {work}),
@@ -268,6 +357,16 @@ class SessionSync(unittest.TestCase):
                 with mock.patch.object(sync.subprocess, "run", return_value=result):
                     found = {home for home in (sync.DEFAULT_HOME, work, other) if sync.app_running(home)}
                 self.assertEqual(found, running)
+
+    def test_classic_can_stay_open_during_a_sidebar_sync(self):
+        contents = self.root / "ChatGPT.app/Contents"
+        contents.mkdir(parents=True)
+        (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "com.openai.chat"}))
+        result = mock.Mock(returncode=0, stdout=f"{contents}/MacOS/ChatGPT\n")
+        with mock.patch.object(sync.subprocess, "run", return_value=result):
+            self.assertFalse(sync.app_running(sync.DEFAULT_HOME))
+            result.stdout += f"{self.root}/Codex.app/Contents/MacOS/ChatGPT\n"
+            self.assertTrue(sync.app_running(sync.DEFAULT_HOME))
 
     def test_launch_agent_runs_same_pair_every_15_seconds(self):
         plist = sync.agent_plist("test", Path("/repo/tools/session_sync.py"), *self.homes, self.folder)

@@ -69,18 +69,18 @@ Keep the cloned folder in place: the CLI reads its icons from `assets/icons` bes
 
 ### 2. Install or select the official app
 
-If it is already installed at `/Applications/ChatGPT.app`, skip this step. That is the default bundle path used by this tool for the Codex app.
+Run `multicodex doctor` to see which app MultiCodex found, including its version, build, and path. It looks for the Codex desktop bundle (`com.openai.codex`) at `/Applications/ChatGPT.app` and then `/Applications/Codex.app`. If it finds Codex, skip the install command.
 
 ```sh
 multicodex install
 ```
 
-The installer downloads from OpenAI, verifies the app's signature, signing team, and bundle identifier before installing, and may request an administrator password to write to `/Applications`.
+The installer downloads from OpenAI, verifies the app's signature, signing team, bundle identifier, and executable, and may request an administrator password to write to `/Applications`. If ChatGPT Classic occupies `ChatGPT.app`, MultiCodex installs alongside it at `Codex.app`. It refuses to replace an unrelated app.
 
 If your Codex app lives somewhere else, set its path before using MultiCodex:
 
 ```sh
-export MULTICODEX_APP="/Applications/Codex.app"
+export MULTICODEX_APP="$HOME/Applications/ChatGPT.app"
 ```
 
 Use the actual path on your Mac and keep this setting consistent across commands. See [configuration](#configuration) for persistence.
@@ -152,6 +152,8 @@ multicodex --version
 
 There is no build step. Updating MultiCodex and updating the official app are separate operations.
 
+If you use `--runtime official`, quit that profile and run `multicodex sync <name>` once after updating MultiCodex to refresh its Finder launcher. Repeat this if you move the official app. The CLI uses the selected app immediately.
+
 ## Commands
 
 | Command | What it does |
@@ -187,7 +189,7 @@ MultiCodex performs cloning, branding, signing, profile storage, and launching o
 
 | Default location | Contents |
 | --- | --- |
-| `/Applications/ChatGPT.app` | Official source app. |
+| `/Applications/ChatGPT.app` or `/Applications/Codex.app` | Official source app. |
 | `~/Applications/Codex <name>.app` | Profile app, created locally from the source. |
 | `~/.multicodex/profiles/<name>` | Profile's Codex home, including credentials and local session data. |
 | `~/Library/Application Support/MultiCodex/<name>` | Profile's Electron data. |
@@ -206,7 +208,9 @@ multicodex sessions enable work
 multicodex sessions status work
 ```
 
-New conversations, message history, titles, archive state, project records, and section assignments sync in both directions. Use `--with personal` to select another named profile instead of Default Codex. Account credentials, settings, remote-control enrollment, scheduled jobs, and other account state remain separate. Stop automatic sync with `multicodex sessions disable work`.
+New conversations, message history, attachment records, titles, archive state, project records, and section assignments sync in both directions. Conversation records can include the original creator's user and account IDs. Attached files stay in their original locations. Read receipts, account credentials, settings, remote-control enrollment, and scheduled jobs remain separate.
+
+Use `--with personal` to select another named profile instead of Default Codex. Stop automatic sync with `multicodex sessions disable work`.
 
 The sidebar's projects and each chat's project live in the desktop app's own state file, which the app reads only at launch and overwrites while it runs. Sync matches projects by their folders and updates that file only while the app is closed, so a project added in one app appears in the other the next time it opens. `status` lists any app still waiting to be quit.
 
@@ -235,13 +239,13 @@ multicodex open work 'codex://threads/01a13644-6619-79b2-a18d-e9b6e9ea76bd'
 multicodex open default 'codex://threads/01a13644-6619-79b2-a18d-e9b6e9ea76bd'
 ```
 
-This works whether or not the profile is running. If the chat belongs to a different profile, `open` says which one and how to share it.
+This works whether or not the profile is running. If a local chat belongs to a different profile, `open` says which one and how to share it. Links marked `threadAccess=shared` or targeting a remote `hostId` go straight to Codex without a local ownership warning.
 
 ## Configuration
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `MULTICODEX_APP` | `/Applications/ChatGPT.app` | Official source app; also the install destination. |
+| `MULTICODEX_APP` | Auto-detected in `/Applications` | Overrides the official source app and install destination. |
 | `MULTICODEX_ROOT` | `~/.multicodex/profiles` | Root of profile Codex homes. Changing it does not migrate existing data. |
 | `MULTICODEX_ICONS` | Repository's `assets/icons` | Directory containing the ten `.icns` variants. |
 | `MULTICODEX_SIGNING_IDENTITY` | Automatically selected | Prefer a Developer ID Application identity, then Apple Development; fall back to ad-hoc signing (`-`). |
@@ -255,7 +259,7 @@ Re-signing is necessary because changing app metadata invalidates the original s
 1. Clone the installed official application, using APFS copy-on-write when available.
 2. Set the profile's display name, bundle identifier (`local.multicodex.<name>`), and colored icon.
 3. Remove `CFBundleIconName` so the app's asset catalog does not override the replacement `.icns`.
-4. Give the copy a URL scheme of its own (`codex-<name>:`) and drop its declared claim on `codex:`, `http:` and `https:`.
+4. Give the copy a URL scheme of its own (`codex-<name>:`) and drop its declared claim on `codex:` and any legacy `http:` and `https:` schemes.
 5. Install a launcher as the copy's main executable, which starts either the copy or, on the official runtime, the untouched official app, on the profile's directories.
 6. Re-sign and verify the copy, then register it with Launch Services.
 7. Launch with `CODEX_HOME`, `CODEX_ELECTRON_USER_DATA_PATH`, and `--user-data-dir` pointing at the profile's directories.

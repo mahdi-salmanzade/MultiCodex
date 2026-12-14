@@ -20,8 +20,14 @@ import sys
 # remain private to each app. Reject schema drift rather than guessing a repair.
 STATE_TABLES = (
     "projects", "thread_sections", "project_roots", "threads",
-    "thread_dynamic_tools", "thread_spawn_edges", "thread_artifacts",
+    "thread_dynamic_tools", "thread_spawn_edges", "thread_artifacts", "thread_attachments",
 )
+# Codex renamed artifacts to attachments. Either version can create distinct
+# local row IDs for the same attachment, identified by this unique key.
+ATTACHMENT_KEYS = {
+    "thread_artifacts": ("thread_id", "artifact_type", "identity_key"),
+    "thread_attachments": ("thread_id", "attachment_type", "identity_key"),
+}
 HISTORY_TABLES = (
     "thread_turns", "thread_items", "thread_realtime_items",
     "thread_history_projection_state",
@@ -75,6 +81,10 @@ def schema(db, tables):
         keys = [r[1] for r in sorted(left, key=lambda r: r[5]) if r[5]]
         if not keys:
             raise ValueError(f"Unsupported {table} schema: no primary key")
+        if table in ATTACHMENT_KEYS:
+            keys = ATTACHMENT_KEYS[table]
+            if not all(c in columns for c in (*keys, "id")):
+                raise ValueError(f"Unsupported {table} schema: missing attachment identity")
         result[table] = (columns, keys)
     if tables[0] not in result or (tables == STATE_TABLES and "threads" not in result):
         raise ValueError("Unsupported Codex schema")
@@ -103,6 +113,7 @@ def timestamp(row):
 def merge_state(left, right, baseline):
     changes = conflicts = 0
     next_baseline = {}
+    shared_threads = set()
     with connected(left, right) as db:
         tables = schema(db, STATE_TABLES)
         db.execute("BEGIN IMMEDIATE")
@@ -113,11 +124,22 @@ def merge_state(left, right, baseline):
                     rows = {}
                     for raw in db.execute(f'SELECT * FROM {side}."{table}"'):
                         row = dict(raw)
+                        # Threads precede their children. A missing rollout can
+                        # defer the parent, so defer its tools and attachments too.
+                        if "thread_id" in row and row["thread_id"] not in shared_threads:
+                            continue
                         key = json.dumps([row[c] for c in keys])
                         rows[key] = row
                     sides.append(rows)
                 for key in sorted(sides[0].keys() | sides[1].keys()):
                     a, b = sides[0].get(key), sides[1].get(key)
+                    if table in ATTACHMENT_KEYS:
+                        # Compare and hash only shared fields. An import uses
+                        # the source ID, while an edit keeps the local one.
+                        ids = {"main": (a or b)["id"], "peer": (b or a)["id"]}
+                        for row in (a, b):
+                            if row is not None:
+                                del row["id"]
                     state_key = table + ":" + key
                     old = baseline.get(state_key)
                     if a == b:
@@ -142,10 +164,12 @@ def merge_state(left, right, baseline):
                             # with an archive move that has not finished yet.
                             continue
                         winner = dict(winner, rollout_path=str(path.resolve()))
+                        shared_threads.add(winner["id"])
                     for side, existing in zip(("main", "peer"), (a, b)):
                         if existing != winner:
+                            values = dict(winner, id=ids[side]) if table in ATTACHMENT_KEYS else winner
                             db.execute(upsert_sql(side, table, columns, keys),
-                                       [winner[c] for c in columns])
+                                       [values[c] for c in columns])
                             changes += 1
                     next_baseline[state_key] = digest(winner)
             db.commit()
@@ -209,16 +233,22 @@ def app_running(home):
     result = subprocess.run(["ps", "-axww", "-o", "command="], capture_output=True, text=True)
     if result.returncode:
         return True
-    marker = "/Contents/MacOS/ChatGPT"
     default = home.resolve() == DEFAULT_HOME.resolve()
     for command in result.stdout.splitlines():
-        if marker not in command:
+        app = re.match(r"(.+?\.app)/Contents/MacOS/(?:ChatGPT|Codex)(?= |$)", command)
+        if not app:
             continue
-        head, _, args = command.partition(marker)
-        if args and not args.startswith(" "):
-            continue
+        args = command[app.end():]
         data = [a.split("=", 1)[1] for a in args.split(" --") if a.startswith("user-data-dir=")]
         if default and not data:
+            # Classic has the same executable name, but never owns this sidebar.
+            # If the plist is unavailable, keep deferring the write.
+            try:
+                with (Path(app[1]) / "Contents/Info.plist").open("rb") as handle:
+                    if plistlib.load(handle).get("CFBundleIdentifier") == "com.openai.chat":
+                        continue
+            except (OSError, plistlib.InvalidFileException):
+                pass
             return True
         # The directory can be followed by a link the app was started with.
         data = [re.sub(r" [A-Za-z][A-Za-z0-9+.-]*:\S*$", "", value.rstrip()) for value in data]
