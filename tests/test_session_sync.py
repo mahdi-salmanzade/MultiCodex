@@ -338,6 +338,75 @@ class SessionSync(unittest.TestCase):
         self.sidebar_sync()
         self.assertNotIn("chatGptBacking", self.read_sidebar(self.homes[1])["local-projects"]["local-a"])
 
+    def move_sidebar_to_database(self, home, **changes):
+        """Mimic Codex's own migration, which leaves the old JSON file behind."""
+        state = dict(self.read_sidebar(home), **changes)
+        with contextlib.closing(sqlite3.connect(home / sync.GLOBAL_DATABASE)) as db, db:
+            db.execute("CREATE TABLE settings (scope TEXT NOT NULL, key TEXT NOT NULL, "
+                       "value TEXT NOT NULL, PRIMARY KEY (scope, key)) WITHOUT ROWID")
+            db.executemany("INSERT INTO settings VALUES ('global', ?, ?)",
+                           [(k, json.dumps(v)) for k, v in state.items()])
+            db.execute("INSERT INTO settings VALUES ('atom', 'local-projects', '\"private\"')")
+            db.execute("PRAGMA user_version = 1")
+
+    def settings(self, home):
+        with contextlib.closing(sqlite3.connect(home / sync.GLOBAL_DATABASE)) as db:
+            return {(s, k): json.loads(v) for s, k, v in db.execute("SELECT * FROM settings")}
+
+    def test_sidebar_database_replaces_the_frozen_json_file(self):
+        for home in self.homes:
+            self.write_sidebar(home, [("local-a", "A", "/tmp/a")])
+        frozen = [(h / sync.GLOBAL_STATE).read_bytes() for h in self.homes]
+        self.sidebar_sync()
+        project = {"id": "local-b", "name": "Bé", "rootPaths": ["/tmp/b"], "createdAt": 1, "updatedAt": 1}
+        self.move_sidebar_to_database(self.homes[0], **{
+            "local-projects": {**self.read_sidebar(self.homes[0])["local-projects"], "local-b": project},
+            "thread-project-assignments": {"t1": {"projectKind": "local", "projectId": "local-b"}}})
+        self.move_sidebar_to_database(self.homes[1])
+        self.assertEqual(self.sidebar_sync()["sidebar_writes"], 1)
+        work = self.settings(self.homes[1])
+        self.assertEqual(work["global", "local-projects"]["local-b"], project)
+        self.assertEqual(work["global", "thread-project-assignments"]["t1"]["projectId"], "local-b")
+        self.assertEqual(work["global", "other-setting"], "work")
+        self.assertEqual(work["atom", "local-projects"], "private")
+        self.assertEqual(frozen, [(h / sync.GLOBAL_STATE).read_bytes() for h in self.homes])
+        with contextlib.closing(sqlite3.connect(self.folder / "backup/1-codex-global-state.sqlite")) as db:
+            saved = json.loads(db.execute("SELECT value FROM settings WHERE scope='global' "
+                                          "AND key='local-projects'").fetchone()[0])
+        self.assertEqual(list(saved), ["local-a"])
+        self.assertEqual(self.sidebar_sync()["sidebar_writes"], 0)
+
+    def test_sidebar_syncs_between_a_database_and_an_older_json_file(self):
+        self.write_sidebar(self.homes[0], [("local-a", "A", "/tmp/a")])
+        self.move_sidebar_to_database(self.homes[0])
+        self.write_sidebar(self.homes[1], [("local-b", "B", "/tmp/b")])
+        self.assertEqual(self.sidebar_sync()["sidebar_writes"], 2)
+        self.assertEqual(len(self.settings(self.homes[0])["global", "local-projects"]), 2)
+        self.assertEqual(len(self.read_sidebar(self.homes[1])["local-projects"]), 2)
+
+    def test_sidebar_database_is_left_alone_if_its_app_opens_during_the_write(self):
+        self.write_sidebar(self.homes[0], [("local-a", "A", "/tmp/a")])
+        self.write_sidebar(self.homes[1], [])
+        for home in self.homes:
+            self.move_sidebar_to_database(home)
+        with mock.patch.object(sync, "app_running", side_effect=[False, True]):
+            result = self.run_sync()
+        self.assertEqual(result["sidebar_waiting_for_quit"], [str(self.homes[1])])
+        self.assertEqual(self.settings(self.homes[1])["global", "local-projects"], {})
+        self.assertFalse((self.folder / "sidebar-baseline.json").exists())
+        self.assertEqual(self.sidebar_sync()["sidebar_writes"], 1)
+
+    def test_unknown_sidebar_database_version_is_reported_not_written(self):
+        for home in self.homes:
+            self.write_sidebar(home, [(home.name, home.name, "/tmp/" + home.name)])
+            self.move_sidebar_to_database(home)
+        with contextlib.closing(sqlite3.connect(self.homes[1] / sync.GLOBAL_DATABASE)) as db, db:
+            db.execute("PRAGMA user_version = 2")
+        before = [self.settings(h) for h in self.homes]
+        with self.assertRaisesRegex(ValueError, "Unsupported sidebar database"):
+            self.sidebar_sync()
+        self.assertEqual(before, [self.settings(h) for h in self.homes])
+
     def test_running_apps_are_told_apart_by_their_data_directory(self):
         official = f"{self.root}/ChatGPT.app/Contents/MacOS/ChatGPT"
         data = "/Users/me/Library/Application Support/MultiCodex"

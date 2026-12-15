@@ -214,14 +214,19 @@ def merge_history(left, right):
 
 
 # The sidebar's projects and thread-to-project assignments live in the desktop
-# app's own state file, not the SQLite databases: each app lists only the
+# app's own state store, not the conversation databases: each app lists only the
 # projects in its `local-projects`, under IDs private to that app. The app reads
-# the file once at launch and rewrites it whole on every change, so a copy is
-# written only while that app is closed and takes effect when it next opens.
+# the store once at launch and writes from memory after that, so it is changed
+# only while that app is closed and takes effect when it next opens.
+# Codex moved this store from JSON to SQLite and leaves the old file behind,
+# frozen, so the database must win whenever it exists.
 GLOBAL_STATE = ".codex-global-state.json"
+GLOBAL_DATABASE = ".codex-global-state.sqlite"
+GLOBAL_DATABASE_VERSION = 1
 PROJECTS, ORDER = "local-projects", "project-order"
 ASSIGNMENTS, PROJECTLESS = "thread-project-assignments", "projectless-thread-ids"
 PINNED_PROJECTS = "pinned-project-ids"
+SIDEBAR_KEYS = (PROJECTS, ORDER, ASSIGNMENTS, PROJECTLESS, PINNED_PROJECTS)
 PROJECT_FIELDS = ("id", "name", "rootPaths", "createdAt", "updatedAt")
 DEFAULT_HOME = Path.home() / ".codex"
 
@@ -343,11 +348,86 @@ def apply_sidebar(state, merged, peer):
     return result
 
 
+def global_state_path(home):
+    path = home / GLOBAL_DATABASE
+    return path if path.is_file() else home / GLOBAL_STATE
+
+
+@contextmanager
+def global_database(path, mode):
+    db = sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True, timeout=15, isolation_level=None)
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def read_settings(db, path):
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    columns = [r[1] for r in db.execute("PRAGMA table_info(settings)")]
+    if version != GLOBAL_DATABASE_VERSION or columns != ["scope", "key", "value"]:
+        raise ValueError(f"Unsupported sidebar database {path}; conversations are synced, projects are not")
+    marks = ",".join("?" for _ in SIDEBAR_KEYS)
+    return {key: json.loads(value) for key, value in db.execute(
+        f"SELECT key, value FROM settings WHERE scope='global' AND key IN ({marks})", SIDEBAR_KEYS)}
+
+
+def read_global_state(path):
+    if path.name != GLOBAL_DATABASE:
+        return json.loads(path.read_text())
+    with global_database(path, "ro") as db:
+        return read_settings(db, path)
+
+
+def backup_global_state(path, backup):
+    if backup.exists():
+        return
+    backup.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temp = backup.with_name(backup.name + ".tmp")
+    temp.unlink(missing_ok=True)
+    if path.name == GLOBAL_DATABASE:
+        with global_database(path, "ro") as source, global_database(temp, "rwc") as target:
+            source.backup(target)
+    else:
+        temp.write_bytes(path.read_bytes())
+    temp.chmod(0o600)
+    temp.replace(backup)
+
+
+def write_global_state(home, path, before, after):
+    """Store `after`, or return False if the app opened or changed `before`."""
+    if path.name != GLOBAL_DATABASE:
+        temp = path.with_name(path.name + ".multicodex-tmp")
+        temp.write_text(json.dumps(after, separators=(",", ":")))
+        temp.chmod(path.stat().st_mode & 0o777)
+        temp.replace(path)
+        return True
+    with global_database(path, "rw") as db:
+        # The app loads its state under this same lock, so once it is held the
+        # app has either read already (and is running) or will see this write.
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            if app_running(home) or read_settings(db, path) != before:
+                db.execute("ROLLBACK")
+                return False
+            for key in SIDEBAR_KEYS:
+                if key in after and after[key] != before.get(key):
+                    db.execute("INSERT INTO settings (scope, key, value) VALUES ('global', ?, ?) "
+                               "ON CONFLICT (scope, key) DO UPDATE SET value=excluded.value",
+                               (key, json.dumps(after[key], separators=(",", ":"), ensure_ascii=False)))
+            db.execute("COMMIT")
+        except Exception:
+            if db.in_transaction:
+                db.execute("ROLLBACK")
+            raise
+    return True
+
+
 def merge_sidebar(left_home, right_home, folder):
-    paths = [home / GLOBAL_STATE for home in (left_home, right_home)]
+    paths = [global_state_path(home) for home in (left_home, right_home)]
     if not all(p.is_file() for p in paths):
         return 0, []
-    states = [json.loads(p.read_text()) for p in paths]
+    states = [read_global_state(p) for p in paths]
     views = [sidebar(s) for s in states]
     baseline_path = folder / "sidebar-baseline.json"
     baseline = json.loads(baseline_path.read_text()) if baseline_path.exists() else {}
@@ -382,17 +462,12 @@ def merge_sidebar(left_home, right_home, folder):
         if app_running(home):
             pending.append(str(home))
             continue
-        backup = folder / "backup" / f"{index}-{GLOBAL_STATE.lstrip('.')}"
-        if not backup.exists():
-            backup.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            backup.write_bytes(path.read_bytes())
-            backup.chmod(0o600)
+        backup_global_state(path, folder / "backup" / f"{index}-{path.name.lstrip('.')}")
         updated = apply_sidebar(states[index], merged, states[1 - index])
-        temp = path.with_name(path.name + ".multicodex-tmp")
-        temp.write_text(json.dumps(updated, separators=(",", ":")))
-        temp.chmod(path.stat().st_mode & 0o777)
-        temp.replace(path)
-        writes += 1
+        if write_global_state(home, path, states[index], updated):
+            writes += 1
+        else:
+            pending.append(str(home))
     # Advance the baseline only once both apps hold the merged sidebar, so a
     # side that was open keeps receiving what it missed.
     if not pending:

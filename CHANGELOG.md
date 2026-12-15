@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Sync sidebar projects and chat assignments again. Codex moved them from `.codex-global-state.json` to `.codex-global-state.sqlite` and left the old file behind unchanged, so sync kept comparing two frozen copies and reported success while projects added since then never reached the other app. Sync now uses the database when it exists, backs it up before its first change, and reports an unknown database version instead of writing to it. Checked against Codex 26.1212.21740 (macOS build 41015).
+
 - Update compatibility with Codex 26.1209.41427 (macOS build 40556). Optional conversation sharing now syncs attachment records under both the current and legacy table names. If a conversation file is missing, sync defers its attachments and tools and continues importing other chats. Read receipts stay local.
 - Distinguish the Codex desktop app from ChatGPT Classic by bundle identifier. Check both `ChatGPT.app` and `Codex.app`, protect unrelated apps during installation, and show the selected path and build in `doctor`. Classic can stay open during sidebar sync.
 - Refresh official-runtime launchers when the source app moves, even if the build number stays the same. Existing official-runtime profiles need one `sync` to record their source path.

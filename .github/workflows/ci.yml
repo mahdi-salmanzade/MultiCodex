@@ -13,7 +13,7 @@ jobs:
   check:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install ShellCheck
         run: command -v shellcheck || brew install shellcheck
       - name: Check Bash syntax and lint
