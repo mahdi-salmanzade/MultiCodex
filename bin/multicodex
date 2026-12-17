@@ -509,6 +509,8 @@ cmd_create() {
     printf '\n'
     info "launch:  multicodex launch $name"
     info "Codex $name also opens from Finder, Spotlight or the Dock"
+    [ "$runtime" = official ] \
+        || info "for Skydive, switch it to the official app: multicodex sync --runtime official $name"
 }
 
 cmd_sync() {
@@ -982,7 +984,8 @@ cmd_doctor() {
     fi
     if [ -n "$own" ]; then
         info "on their own runtime:$own"
-        info "chats there cannot read or message other chats; to allow it: multicodex sync --runtime official <name>"
+        info "Skydive and tools that read other chats do not work there"
+        info "to use them, quit the profile and run: multicodex sync --runtime official <name>"
     fi
     [ -d "$ICON_DIR" ] && icons="$(find "$ICON_DIR" -name 'multicodex-*.icns' 2>/dev/null | wc -l | tr -d ' ')"
     ok "$n profile(s), $icons/10 colour icons"
@@ -1006,7 +1009,7 @@ multicodex $VERSION — several ChatGPT/Codex accounts on one Mac
   multicodex sync [--force] [name]      rebuild profiles after a Codex update
   multicodex sync --runtime official [name]
                                         run profiles on the untouched official app,
-                                        which the built-in chat tools require
+                                        which Skydive and the chat tools require
   multicodex repair <name> [--from path] restore access after moving a profile
   multicodex sessions sync <name>       sync chats both ways with default Codex
   multicodex sessions enable <name>     keep chats synced every 15 seconds

@@ -58,6 +58,17 @@ Use the old home shown in your error, belonging to that same profile. The comman
 
 If the old location already exists, inspect it before changing anything. If the rollout file is also missing from the new home, a symlink cannot recover it; restore it from the original profile or a backup. Changing `MULTICODEX_ROOT` or running `sync` does not migrate saved paths.
 
+## Skydive does not open in a profile
+
+Skydive closes immediately when a re-signed copy of Codex opens it. Quit the profile, then run it on the untouched official app:
+
+```sh
+multicodex sync --runtime official work
+multicodex launch work
+```
+
+If it still does not open, quit Skydive in your other Codex apps; it keeps one set of settings per Mac. Skydive also depends on your plan and region, so check that it works in the official app with the same account. `multicodex sync --runtime own work` switches back.
+
 ## A chat cannot read, list, or message other chats
 
 Asking a chat in a profile to `Read codex://threads/<id>`, or to list or message other chats, fails or the tools are missing. The app serves these tools only to processes signed by OpenAI, and a profile's re-signed copy is not. Run the profile on the untouched official app instead:

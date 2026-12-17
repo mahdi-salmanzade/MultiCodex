@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Document that Skydive needs `--runtime official`. It closes at once when a re-signed profile opens it, and works when the profile runs on the official app. `create`, `doctor`, and `--help` now say so.
+- Shorten the README to setup and commands. Internals, storage locations, and configuration moved to `docs/HOW_IT_WORKS.md`.
 - Sync sidebar projects and chat assignments again. Codex moved them from `.codex-global-state.json` to `.codex-global-state.sqlite` and left the old file behind unchanged, so sync kept comparing two frozen copies and reported success while projects added since then never reached the other app. Sync now uses the database when it exists, backs it up before its first change, and reports an unknown database version instead of writing to it. Checked against Codex 26.1212.21740 (macOS build 41015).
 
 - Update compatibility with Codex 26.1209.41427 (macOS build 40556). Optional conversation sharing now syncs attachment records under both the current and legacy table names. If a conversation file is missing, sync defers its attachments and tools and continues importing other chats. Read receipts stay local.
