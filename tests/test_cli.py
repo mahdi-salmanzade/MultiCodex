@@ -88,7 +88,7 @@ class CLIBehavior(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertIn("multicodex sync", result.stdout)
         result = subprocess.run([str(CLI), "--version"], capture_output=True, text=True)
-        self.assertEqual(result.stdout.strip(), "multicodex 1.0.1")
+        self.assertEqual(result.stdout.strip(), "multicodex 1.1.0")
 
     def test_default_app_identifies_codex_by_bundle_id(self):
         def selected():

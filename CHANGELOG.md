@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 — 2026-12-19
 
 - Add a menu-bar item with `multicodex menu`. It shows which accounts are running, opens any of them, creates new ones, and chooses where `codex://` links open: the default account, one profile, or ask each time. The menu becomes the app macOS gives those links to and passes each one on, taking the role back when Codex reclaims it at startup. `multicodex links` sets the same choice from the terminal, `launch default` opens the official app, and `menu remove` hands links back to it. Building the menu needs Apple's command line tools.
 - Stop reporting official-runtime profiles as stale after a Codex update. They run the official app itself and are already on the new version, so `list` shows that version and `sync` no longer asks you to quit them. Sync still rebuilds their launcher when the app moves or its executable is renamed. Checked against Codex 26.1215.41732 (macOS build 45005).
