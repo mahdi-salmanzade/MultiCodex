@@ -89,6 +89,8 @@ multicodex open work 'codex://threads/<id>'
 
 `multicodex doctor` shows which application holds `codex:`. Opening the official app again hands it back.
 
+To choose once where every link goes, run `multicodex menu` and pick an account under "Links open in", or run `multicodex links <name>`. Links follow that choice only while the menu is running. If the menu does not appear, run `multicodex menu` again to rebuild it.
+
 ## Shared conversations are missing or out of date
 
 Session sharing is opt-in. `multicodex sync` updates application bundles; it does not share chats. For Default Codex and Work, run:
@@ -136,7 +138,7 @@ APFS cloning shares unchanged file data only when the source and destination sup
 
 Use `multicodex remove <name>` for each profile you want to erase. It lists the affected paths and requires typing the profile name. This permanently deletes that profile's local data and app, so back up anything you need first.
 
-After removing the desired profiles, delete the MultiCodex checkout and remove its `PATH` line from your shell configuration. Removing the checkout alone does not delete your profiles. The official app and default `~/.codex` directory remain separate.
+After removing the desired profiles, run `multicodex menu remove` if you added the menu, then delete the MultiCodex checkout and remove its `PATH` line from your shell configuration. Removing the checkout alone does not delete your profiles. The official app and default `~/.codex` directory remain separate.
 
 ## Reporting a bug
 

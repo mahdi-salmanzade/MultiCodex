@@ -46,6 +46,20 @@ Accounts, chats, and settings are kept.
 
 Profiles on the official runtime need no sync. They run the official app itself, so they are updated as soon as it is.
 
+## Menu bar
+
+```sh
+multicodex menu
+```
+
+This adds a small menu to the menu bar. From it you can:
+
+- choose where `codex://` links open: the default account, one profile, or ask each time
+- see which accounts are running and open any of them
+- create a new account
+
+macOS gives `codex://` links to one app, so the menu receives them and passes each one to the account you chose. That includes the link that finishes a sign-in to a connector. It needs Apple's command line tools (`xcode-select --install`). Remove it with `multicodex menu remove`.
+
 ## Skydive and chat tools
 
 Skydive, and chats that read or message other chats, only work in an app signed by OpenAI. Normal profiles are re-signed copies, so switch the profile to the official app. Quit it first, then:
@@ -86,6 +100,8 @@ Add `--with personal` to pair two profiles instead. Projects update only while a
 | `multicodex sync [name]` | Update profiles after a Codex update. `--force` rebuilds anyway |
 | `multicodex sync --runtime official [name]` | Use the official app for Skydive and chat tools. `own` switches back |
 | `multicodex open <name> '<codex://link>'` | Open a chat link in a profile, or in the official app with `default` |
+| `multicodex menu` | Add the menu-bar item. `menu remove` takes it away |
+| `multicodex links [default\|ask\|<name>]` | Show or set where the menu sends `codex://` links |
 | `multicodex sessions enable <name>` | Keep chats in sync automatically |
 | `multicodex sessions sync <name>` | Sync chats once |
 | `multicodex sessions status <name>` | Show whether chat sync is working |

@@ -25,12 +25,15 @@ After updating MultiCodex or moving the official app, quit an official-runtime p
 
 macOS gives `codex://` links to one application. Codex claims the scheme every time it starts, so a running profile on its own runtime can hold it until the official app is opened again; this includes the link that finishes an MCP login. `multicodex doctor` shows which app holds it. `multicodex open` sends a link to a specific profile regardless, and says so if the chat belongs to another one.
 
+`multicodex menu` builds a small menu-bar app from `tools/menu.swift` into `~/Applications/MultiCodex.app` and makes it the application for `codex://`. It passes each link to the account chosen in the menu by running `multicodex open`, and takes the scheme back whenever a Codex app claims it at startup. Quitting or removing the menu returns the scheme to the official app. The choice is stored in `~/.multicodex/profiles/.links`. The menu runs the `multicodex` command from the checkout it was built from, so rebuild it with `multicodex menu` after moving the checkout.
+
 ## Where things are stored
 
 | Location | Contents |
 | --- | --- |
 | `/Applications/ChatGPT.app` or `/Applications/Codex.app` | Official Codex app |
 | `~/Applications/Codex <name>.app` | Profile app |
+| `~/Applications/MultiCodex.app` | The menu-bar item, if added |
 | `~/.multicodex/profiles/<name>` | The profile's Codex home: credentials and chats |
 | `~/Library/Application Support/MultiCodex/<name>` | The profile's Electron data |
 | `~/.multicodex/session-sync` | Chat sync state, logs, and backups |

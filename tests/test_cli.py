@@ -454,6 +454,40 @@ main launch --all
         self.assertEqual((self.root / "builds").read_text().splitlines(), ["work", "work"])
         self.assertIn("up to date (official runtime)", self.run_shell("cmd_list").stdout)
 
+    def test_links_target_is_stored_and_falls_back_when_its_profile_is_gone(self):
+        self.create()
+        self.assertIn("default account", self.run_shell("cmd_links").stdout)
+        self.assertIn("Codex work", self.run_shell("cmd_links work").stdout)
+        self.assertEqual(self.run_shell("link_target").stdout, "work\n")
+        self.assertIn("ask which account", self.run_shell("cmd_links ask").stdout)
+        for bad in ("missing", ".agents", "a/b", "one two"):
+            self.run_shell(f"cmd_links {bad}", success=False)
+        self.assertEqual(self.run_shell("link_target").stdout, "ask\n")
+        (self.root / "profiles/.links").write_text("gone\n")
+        self.assertEqual(self.run_shell("link_target").stdout, "default\n")
+
+    def test_porcelain_list_reports_target_and_every_account(self):
+        self.create()
+        (self.root / "profiles/half").mkdir()
+        (self.root / "profiles/.agents").mkdir()
+        self.run_shell("cmd_links work")
+        result = self.run_shell(r"""
+profile_running() { [ "$1" = work ]; }
+default_running() { return 1; }
+cmd_list --porcelain
+""")
+        self.assertEqual(result.stdout.splitlines(), [
+            "target\twork",
+            "profile\tdefault\t-\tofficial\tstopped\tready",
+            "profile\thalf\t\town\tstopped\tmissing",
+            "profile\twork\tblue\town\trunning\tready",
+        ])
+
+    def test_launch_default_opens_the_official_app(self):
+        self.run_shell("cmd_launch default")
+        self.assertEqual((self.root / "launch-args").read_text().splitlines(),
+                         [str(self.root / "source.app")])
+
     def test_open_restarts_the_official_app_on_an_official_runtime_profile(self):
         self.run_shell("cmd_create work --runtime official")
         self.index_thread(self.root / "profiles/work", self.THREAD)

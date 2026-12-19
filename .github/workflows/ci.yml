@@ -20,5 +20,7 @@ jobs:
         run: |
           bash -n bin/multicodex
           shellcheck bin/multicodex
+      - name: Type-check the menu
+        run: swiftc -typecheck tools/menu.swift
       - name: Run regression tests
         run: python3 -m unittest discover -s tests -v

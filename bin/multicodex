@@ -23,6 +23,9 @@ readonly OPENAI_BUNDLE_ID="com.openai.codex"
 readonly PROFILE_ROOT="${MULTICODEX_ROOT:-$HOME/.multicodex/profiles}"
 readonly DATA_ROOT="$HOME/Library/Application Support/MultiCodex"
 readonly APP_DIR="$HOME/Applications"
+readonly MENU_APP="$APP_DIR/MultiCodex.app"
+readonly MENU_BUNDLE_ID="local.multicodex.menu"
+readonly LINK_FILE="$PROFILE_ROOT/.links"
 
 # The documented install links this script into ~/.local/bin, and BASH_SOURCE
 # reports the link's own path, so the repository holding the icons is only
@@ -214,6 +217,33 @@ profile_running() {
         }
         END { exit !found }
     '
+}
+
+# True when the official app is running on its own data, not on a profile's.
+default_running() {
+    local executable
+    executable="$(app_executable "$APP")" || return 1
+    ps -axww -o command= 2>/dev/null | awk -v binary="$APP/Contents/MacOS/$executable" '
+        index($0, binary) == 1 && !index($0, " --user-data-dir=") {
+            rest = substr($0, length(binary) + 1)
+            if (rest == "" || substr(rest, 1, 1) == " ") found = 1
+        }
+        END { exit !found }
+    '
+}
+
+# Where the menu sends codex:// links: "default" for the official app's own
+# account, a profile name, or "ask". A profile that has since been removed
+# falls back to "default" so a link is never dropped.
+link_target() {
+    local target=""
+    [ -f "$LINK_FILE" ] && target="$(head -1 "$LINK_FILE")"
+    case "$target" in
+        ask|default) ;;
+        ""|.*) target="default" ;;
+        *) valid_name "$target" && [ -d "$(codex_home "$target")" ] || target="default" ;;
+    esac
+    printf '%s\n' "$target"
 }
 
 # The Dock caches icons per bundle path, so replacing an app in place leaves the
@@ -818,8 +848,13 @@ cmd_open() {
 
 cmd_launch() {
     local name="${1:-}"
-    [ -n "$name" ] || die "usage: multicodex launch <name>"
+    [ -n "$name" ] || die "usage: multicodex launch <name|default>"
     valid_name "$name" || die "invalid name '$name'"
+    if [ "$name" = default ]; then
+        require_app
+        open "$APP" || die "could not launch $APP"
+        return 0
+    fi
 
     local profile_home data app
     profile_home="$(codex_home "$name")"; data="$(data_dir "$name")"; app="$(profile_app "$name")"
@@ -870,7 +905,28 @@ cmd_launch_all() {
     [ "$failed" -eq 0 ]
 }
 
+# One tab-separated record per line, for the menu.
+list_porcelain() {
+    local dir name ready running
+    printf 'target\t%s\n' "$(link_target)"
+    if is_codex_app "$APP" && app_executable "$APP" >/dev/null; then
+        default_running && running=running || running=stopped
+        printf 'profile\tdefault\t-\tofficial\t%s\tready\n' "$running"
+    fi
+    [ -d "$PROFILE_ROOT" ] || return 0
+    for dir in "$PROFILE_ROOT"/*/; do
+        [ -d "$dir" ] || continue
+        name="$(basename "$dir")"
+        valid_name "$name" || continue
+        [ -d "$(profile_app "$name")" ] && ready=ready || ready=missing
+        profile_running "$name" && running=running || running=stopped
+        printf 'profile\t%s\t%s\t%s\t%s\t%s\n' "$name" "$(meta_get "$name" color)" \
+            "$(profile_runtime "$name")" "$running" "$ready"
+    done
+}
+
 cmd_list() {
+    if [ "${1:-}" = "--porcelain" ]; then list_porcelain; return; fi
     local current="" current_build="" official="official app missing or invalid"
     if is_codex_app "$APP" && app_executable "$APP" >/dev/null; then
         current="$(app_version "$APP")"; current_build="$(app_build "$APP")"; official="official app"
@@ -928,6 +984,91 @@ cmd_remove() {
     ok "removed profile '$name'"
 }
 
+# ---------------------------------------------------------------- links, menu
+
+# macOS hands codex:// links to one application. The menu takes that role and
+# passes each link to the account chosen here.
+cmd_links() {
+    [ $# -le 1 ] || die "usage: multicodex links [default|ask|<name>]"
+    if [ $# -eq 1 ]; then
+        case "$1" in
+            default|ask) ;;
+            .*) die "invalid name '$1'" ;;
+            *) valid_name "$1" || die "invalid name '$1'"
+               [ -d "$(codex_home "$1")" ] || die "no profile named '$1'" ;;
+        esac
+        mkdir -p "$PROFILE_ROOT"
+        printf '%s\n' "$1" > "$LINK_FILE"
+    fi
+    local target handler
+    target="$(link_target)"; handler="$(default_url_handler codex)"
+    case "$target" in
+        default) ok "codex: links open in the default account" ;;
+        ask) ok "codex: links ask which account to open in" ;;
+        *) ok "codex: links open in Codex $target" ;;
+    esac
+    [ "$handler" = "$MENU_BUNDLE_ID" ] \
+        || info "this takes effect while the menu is running: multicodex menu"
+}
+
+cmd_menu() {
+    local action="${1:-install}" binary="$MENU_APP/Contents/MacOS/MultiCodex"
+    [ $# -le 1 ] || die "usage: multicodex menu [remove]"
+    case "$action" in
+        remove)
+            [ -d "$MENU_APP" ] || die "the menu is not installed"
+            # It hands codex: back to the official app before it exits.
+            [ ! -x "$binary" ] || "$binary" --release >/dev/null 2>&1 || true
+            pkill -f "^$binary\$" >/dev/null 2>&1 || true
+            [ ! -x "$LSREGISTER" ] || "$LSREGISTER" -u "$MENU_APP" >/dev/null 2>&1 || true
+            rm -rf "$MENU_APP"
+            ok "menu removed; codex: links open the official app again"
+            return 0 ;;
+        install) ;;
+        *) die "usage: multicodex menu [remove]" ;;
+    esac
+
+    local source="$SELF/tools/menu.swift" identity plist="$MENU_APP/Contents/Info.plist"
+    [ -f "$source" ] || die "missing $source"
+    command -v swiftc >/dev/null 2>&1 \
+        || die "the menu needs Apple's command line tools — run: xcode-select --install"
+    bold "Building the MultiCodex menu"
+    pkill -f "^$binary\$" >/dev/null 2>&1 || true
+    rm -rf "$MENU_APP"
+    mkdir -p "$MENU_APP/Contents/MacOS"
+    swiftc -O -o "$binary" "$source" || die "could not build the menu"
+    cat > "$plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>$MENU_BUNDLE_ID</string>
+    <key>CFBundleName</key><string>MultiCodex</string>
+    <key>CFBundleExecutable</key><string>MultiCodex</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>$VERSION</string>
+    <key>CFBundleVersion</key><string>$VERSION</string>
+    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>LSUIElement</key><true/>
+    <key>CFBundleURLTypes</key>
+    <array><dict>
+        <key>CFBundleURLName</key><string>$MENU_BUNDLE_ID</string>
+        <key>CFBundleURLSchemes</key><array><string>codex</string></array>
+    </dict></array>
+</dict>
+</plist>
+PLIST
+    plutil -insert MultiCodexCLI -string "$SELF/bin/multicodex" "$plist" \
+        || die "could not record the multicodex path in $plist"
+    identity="$(signing_identity)"
+    codesign --force --sign "$identity" "$MENU_APP" >/dev/null 2>&1 || die "codesign failed for $MENU_APP"
+    register_app "$MENU_APP"
+    open "$MENU_APP" || die "could not open $MENU_APP"
+    ok "menu running — look for it in the menu bar"
+    info "it now receives codex: links and passes them on; choose where in the menu"
+    info "remove it: multicodex menu remove"
+}
+
 cmd_colors() {
     bold "Available colours"
     local c
@@ -958,12 +1099,19 @@ cmd_doctor() {
     fi
 
     local handler; handler="$(default_url_handler codex)"
-    if [ -z "$handler" ] || [ "$handler" = "$OPENAI_BUNDLE_ID" ]; then
+    if [ "$handler" = "$MENU_BUNDLE_ID" ]; then
+        case "$(link_target)" in
+            default) ok "codex: links go through the menu to the default account" ;;
+            ask) ok "codex: links go through the menu, which asks where to open them" ;;
+            *) ok "codex: links go through the menu to Codex $(link_target)" ;;
+        esac
+    elif [ -z "$handler" ] || [ "$handler" = "$OPENAI_BUNDLE_ID" ]; then
         ok "codex: links open the official app"
     else
         warn "codex: links open '$handler' — deep links and MCP logins land in that profile"
         warn "each app re-claims codex: as it starts; reopen the official app last to take it back"
         warn "to send a link to one profile regardless: multicodex open <name> <link>"
+        warn "to choose where links go: multicodex menu"
     fi
 
     local identity; identity="$(signing_identity)"
@@ -1013,6 +1161,10 @@ multicodex $VERSION — several ChatGPT/Codex accounts on one Mac
   multicodex launch <name>              launch a profile
   multicodex launch --all               launch every profile
   multicodex open <name> <codex://link> open a chat link in a profile (or default)
+  multicodex menu                       add a menu-bar item: open accounts, create
+                                        new ones, choose where codex: links open
+  multicodex menu remove                remove the menu-bar item
+  multicodex links [default|ask|name]   show or set where the menu sends links
   multicodex list                       list profiles and their state
   multicodex sync [--force] [name]      rebuild profiles after a Codex update
   multicodex sync --runtime official [name]
@@ -1045,6 +1197,8 @@ main() {
             else cmd_launch "$@"; fi ;;
         open-all|openall) cmd_launch_all ;;
         open)    cmd_open "$@" ;;
+        links)   cmd_links "$@" ;;
+        menu)    cmd_menu "$@" ;;
         sync)    cmd_sync "$@" ;;
         repair)  cmd_repair "$@" ;;
         sessions) cmd_sessions "$@" ;;
