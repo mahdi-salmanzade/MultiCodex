@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Stop reporting official-runtime profiles as stale after a Codex update. They run the official app itself and are already on the new version, so `list` shows that version and `sync` no longer asks you to quit them. Sync still rebuilds their launcher when the app moves or its executable is renamed. Checked against Codex 26.1215.40051 (macOS build 44273).
+- Stop reporting official-runtime profiles as stale after a Codex update. They run the official app itself and are already on the new version, so `list` shows that version and `sync` no longer asks you to quit them. Sync still rebuilds their launcher when the app moves or its executable is renamed. Checked against Codex 26.1215.41732 (macOS build 45005).
 - Document that Skydive needs `--runtime official`. It closes at once when a re-signed profile opens it, and works when the profile runs on the official app. `create`, `doctor`, and `--help` now say so.
 - Shorten the README to setup and commands. Internals, storage locations, and configuration moved to `docs/HOW_IT_WORKS.md`.
 - Sync sidebar projects and chat assignments again. Codex moved them from `.codex-global-state.json` to `.codex-global-state.sqlite` and left the old file behind unchanged, so sync kept comparing two frozen copies and reported success while projects added since then never reached the other app. Sync now uses the database when it exists, backs it up before its first change, and reports an unknown database version instead of writing to it. Checked against Codex 26.1212.21740 (macOS build 41015).
