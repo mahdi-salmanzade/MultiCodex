@@ -141,11 +141,19 @@ write_meta() {
 }
 
 profile_current() {
-    local name="$1" version="$2" build="$3" runtime="$4"
-    [ -n "$version" ] && [ "$(meta_get "$name" source_version)" = "$version" ] \
-        && [ "$(meta_get "$name" source_build)" = "$build" ] \
-        && [ -x "$(profile_app "$name")/Contents/MacOS/$LAUNCHER_NAME" ] \
-        && { [ "$runtime" != official ] || [ "$(meta_get "$name" source_app)" = "$APP" ]; }
+    local name="$1" version="$2" build="$3" runtime="$4" launcher binary
+    launcher="$(profile_app "$name")/Contents/MacOS/$LAUNCHER_NAME"
+    [ -n "$version" ] && [ -x "$launcher" ] || return 1
+    if [ "$runtime" = official ]; then
+        # The launcher runs the official app in place, so a Codex update reaches
+        # the profile at once. Only a moved app or a renamed executable breaks it.
+        [ "$(meta_get "$name" source_app)" = "$APP" ] || return 1
+        printf -v binary '%q' "$APP/Contents/MacOS/$(app_executable "$APP")"
+        grep -qxF "binary=$binary" "$launcher"
+        return
+    fi
+    [ "$(meta_get "$name" source_version)" = "$version" ] \
+        && [ "$(meta_get "$name" source_build)" = "$build" ]
 }
 
 app_version() {
@@ -881,7 +889,7 @@ cmd_list() {
             runtime="$(profile_runtime "$name")"
             if profile_current "$name" "$current" "$current_build" "$runtime"; then
                 status="up to date"
-                [ "$runtime" = "official" ] && status="up to date (official runtime)"
+                [ "$runtime" = "official" ] && { ver="$current"; status="up to date (official runtime)"; }
             else
                 status="stale — run sync"
             fi

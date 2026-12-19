@@ -44,6 +44,8 @@ multicodex sync
 
 Accounts, chats, and settings are kept.
 
+Profiles on the official runtime need no sync. They run the official app itself, so they are updated as soon as it is.
+
 ## Skydive and chat tools
 
 Skydive, and chats that read or message other chats, only work in an app signed by OpenAI. Normal profiles are re-signed copies, so switch the profile to the official app. Quit it first, then:

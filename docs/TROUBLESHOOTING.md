@@ -36,7 +36,7 @@ Fresh profiles require their own sign-in. MultiCodex does not copy your existing
 
 Quit the profile, confirm `MULTICODEX_APP` points to the updated source, and run `multicodex sync <name>`. Then relaunch with the CLI. Both `CFBundleShortVersionString` and `CFBundleVersion` are tracked. Profiles created before build tracking are rebuilt on their next sync.
 
-Sync also checks for a working launcher file. For profiles on the official runtime, it rebuilds the launcher if the source path changed or the old profile never recorded it. Run `multicodex sync --force <name>` to rebuild a damaged copy even if its version and path still match. Sync preserves profile data.
+Sync also checks for a working launcher file. Profiles on the official runtime run the official app itself, so a Codex update reaches them without a sync. Sync rebuilds their launcher only if the app moved, its executable was renamed, or the old profile never recorded its path. Run `multicodex sync --force <name>` to rebuild a damaged copy even if its version and path still match. Sync preserves profile data.
 
 ## A conversation fails with `failed to resolve rollout path`
 

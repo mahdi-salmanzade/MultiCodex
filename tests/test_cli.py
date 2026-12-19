@@ -28,7 +28,8 @@ build_profile_app() {
     # The real build installs a launcher as the bundle's main executable, and
     # cmd_sync treats a bundle without one as stale. Mirror that here so the
     # stub keeps the contract sync relies on.
-    : > "$(profile_app "$1")/Contents/MacOS/$LAUNCHER_NAME"
+    printf 'binary=%q\n' "$APP/Contents/MacOS/$(app_executable "$APP")" \
+        > "$(profile_app "$1")/Contents/MacOS/$LAUNCHER_NAME"
     chmod +x "$(profile_app "$1")/Contents/MacOS/$LAUNCHER_NAME"
     info "mock build progress"
     printf '%s\n' "$(profile_app "$1")"
@@ -410,11 +411,13 @@ main launch --all
         self.run_shell("cmd_sync")
         self.env["TEST_BUILD"] = "11"
         self.run_shell("cmd_sync")
+        # A Codex update rebuilds the clone. The official profile already runs it.
         self.assertEqual((self.root / "build-runtimes").read_text().split(),
-                         ["official", "own", "own", "official"])
+                         ["official", "own", "own"])
+        self.assertIn("up to date (official runtime)", self.run_shell("cmd_list").stdout)
         # Changing the runtime rebuilds only the profiles it changes.
         self.run_shell("cmd_sync --runtime official")
-        self.assertEqual((self.root / "builds").read_text().split()[4:], ["personal"])
+        self.assertEqual((self.root / "builds").read_text().split()[3:], ["personal"])
         self.assertIn("runtime=official", (self.root / "profiles/personal/.multicodex").read_text())
         self.run_shell("cmd_sync --runtime=own work")
         self.assertIn("runtime=own", meta.read_text())
@@ -437,6 +440,18 @@ main launch --all
         ])
         self.run_shell("cmd_sync; cmd_sync")
         self.assertEqual((self.root / "builds").read_text().splitlines(), ["work", "personal", "work"])
+        self.assertIn("up to date (official runtime)", self.run_shell("cmd_list").stdout)
+
+    def test_renamed_executable_makes_an_official_profile_stale(self):
+        self.run_shell("cmd_create work --runtime official")
+        contents = self.root / "source.app/Contents"
+        (contents / "MacOS/ChatGPT").rename(contents / "MacOS/Codex")
+        info = plistlib.loads((contents / "Info.plist").read_bytes())
+        info["CFBundleExecutable"] = "Codex"
+        (contents / "Info.plist").write_bytes(plistlib.dumps(info))
+        self.assertIn("stale", self.run_shell("cmd_list").stdout)
+        self.run_shell("cmd_sync")
+        self.assertEqual((self.root / "builds").read_text().splitlines(), ["work", "work"])
         self.assertIn("up to date (official runtime)", self.run_shell("cmd_list").stdout)
 
     def test_open_restarts_the_official_app_on_an_official_runtime_profile(self):
